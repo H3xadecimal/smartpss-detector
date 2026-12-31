@@ -1,0 +1,44 @@
+{
+  "notification_method": "discord_webhook",
+  "discord_webhook_url": "",
+  "discord_bot_token": "",
+  "discord_bot_channel_id": "",
+  "telegram_bot_token": "",
+  "telegram_chat_id": "",
+  "ntfy_topic": "",
+  "camera_names": ["Camera 1", "Camera 2", "Camera 3", "Camera 4"],
+  "confidence_threshold": 0.4,
+  "target_fps": 10,
+  "model_name": "yolov8n.pt",
+  "alert_cooldown_seconds": 60,
+  "screen": {
+    "x": 1920,
+    "y": 0,
+    "width": 1920,
+    "height": 1032
+  },
+  "grid": {
+    "start_x": 237,
+    "start_y": 52,
+    "end_x": 1920,
+    "end_y": 990
+  },
+  "motion_gate": {
+    "enabled": true,
+    "var_threshold": 400,
+    "min_area": 500
+  },
+  "cleanup": {
+    "enabled": true,
+    "retention_days": 7,
+    "interval_hours": 24
+  },
+  "ai_enabled": false,
+  "ai_endpoint": "http://localhost:11434/v1/chat/completions",
+  "ai_model": "qwen4",
+  "ai_max_tokens": 150,
+  "ai_timeout": 30,
+  "ai_api_key": "",
+  "ai_queue_max": 10,
+  "_ai_warning": "WARNING: Do not connect this to public AI providers (OpenAI, Anthropic, Google, etc). Your camera screenshots contain private footage. Only use local or self-hosted vision models (ollama, vllm, llama.cpp, LM Studio). Public providers will log and potentially train on your images."
+}
