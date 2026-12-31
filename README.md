@@ -2,6 +2,23 @@
 
 Computer vision pipeline for analyzing camera feeds. Detects people, vehicles, and animals using YOLOv8 with optional AI scene description.
 
+## License
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
+
+This includes the YOLOv8 model weights (`yolov8n.pt`), which are also AGPL-3.0 licensed by Ultralytics.
+
+**What this means:**
+- You can use, modify, and distribute this software freely
+- If you modify it and distribute it (or run it as a network service), you must release your changes under AGPL-3.0
+- Commercial use is allowed, but your modifications must also be open-sourced
+- See the [LICENSE](LICENSE) file for full details
+
+**Why AGPL-3.0?**
+- The YOLOv8 model is AGPL-3.0 licensed
+- We want to keep this project free and open-source
+- Contributions back to the community are encouraged
+
 ## Current Limitations
 
 - **Manual (non-AI) calibration does not work yet.** The `calibrate.py` script requires a vision-language model to auto-detect grid layouts. Without AI, you must manually edit `config.json` to set grid coordinates (`grid.start_x`, `grid.start_y`, `grid.end_x`, `grid.end_y`). Manual click-based calibration is planned but not implemented.
