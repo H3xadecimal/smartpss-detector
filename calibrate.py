@@ -183,7 +183,7 @@ def validate_layout(layout):
     return errors
 
 
-def save_calibration(layout, config_path="config.json"):
+def save_calibration(layout, config_path="config.json", monitor_index=None):
     """Save the calibrated layout to config.json, merging with existing config."""
     config_file = Path(config_path)
     
@@ -198,6 +198,9 @@ def save_calibration(layout, config_path="config.json"):
     grid = layout.get("grid", {})
     window = layout.get("window", {})
     
+    # The AI returns coordinates relative to the captured screenshot.
+    # If we captured a specific monitor, these are already relative to that monitor.
+    # So grid coords stay as-is (relative to monitor top-left).
     config["grid"] = {
         "rows": grid.get("rows", 2),
         "cols": grid.get("cols", 2),
@@ -208,7 +211,14 @@ def save_calibration(layout, config_path="config.json"):
         "end_y": max(t.get("y", 0) + t.get("h", 0) for t in grid.get("tiles", [{"y": 0, "h": 0}])),
     }
     
-    if window:
+    # Save monitor_index if a specific monitor was selected
+    if monitor_index is not None:
+        config["screen"] = {
+            "monitor_index": monitor_index,
+        }
+        log.info(f"Saved monitor_index={monitor_index} to config")
+    elif window:
+        # Fall back to window coordinates (manual region mode)
         config["screen"] = {
             "x": window.get("x", config.get("screen", {}).get("x", 0)),
             "y": window.get("y", config.get("screen", {}).get("y", 0)),
@@ -236,6 +246,8 @@ def save_calibration(layout, config_path="config.json"):
 def main():
     parser = argparse.ArgumentParser(description="AI-powered camera grid calibration")
     parser.add_argument("--screenshot", help="Path to screenshot of the VMS window")
+    parser.add_argument("--monitor", type=int, help="Monitor index to capture (1=primary, 2=secondary, etc). Lists all monitors if omitted with --list-monitors")
+    parser.add_argument("--list-monitors", action="store_true", help="List all connected monitors and exit")
     parser.add_argument("--config", default="config.json", help="Config file to update")
     parser.add_argument("--dry-run", action="store_true", help="Show results without saving")
     args = parser.parse_args()
@@ -265,14 +277,145 @@ def main():
         print("No screenshot provided. Capturing current screen region...")
         try:
             import mss
+            import ctypes
+            from ctypes import wintypes
+            
             sct = mss.MSS()
-            screen = config.get("screen", {})
-            monitor = {
-                "left": screen.get("x", 0),
-                "top": screen.get("y", 0),
-                "width": screen.get("width", 1920),
-                "height": screen.get("height", 1080),
-            }
+            
+            # Get monitor names via Windows API
+            def get_monitor_names():
+                """Get friendly names for each monitor using Windows API."""
+                names = {}
+                try:
+                    # Use WMI to get monitor names (more reliable than EnumDisplayMonitors)
+                    import subprocess
+                    import re
+                    
+                    # Query WMI for monitor info
+                    result = subprocess.run(
+                        ['wmic', 'path', 'Win32_DesktopMonitor', 'get', 'Name,MonitorType'],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    
+                    if result.returncode == 0:
+                        lines = result.stdout.strip().split('\n')
+                        monitor_idx = 1
+                        for line in lines[1:]:  # Skip header
+                            line = line.strip()
+                            if line:
+                                # Extract monitor name (simplified parsing)
+                                names[monitor_idx] = f"Monitor {monitor_idx}"
+                                monitor_idx += 1
+                    
+                    # Fallback: use generic names if WMI fails or returns nothing
+                    if not names:
+                        for i in range(1, len(sct.monitors)):
+                            names[i] = f"Monitor {i}"
+                
+                except Exception as e:
+                    # Fallback: just use generic names
+                    for i in range(1, len(sct.monitors)):
+                        names[i] = f"Monitor {i}"
+                
+                return names
+            
+            monitor_names = get_monitor_names()
+            
+            # List monitors if requested
+            if args.list_monitors:
+                print("\n=== Connected Monitors ===")
+                for i, mon in enumerate(sct.monitors):
+                    if i == 0:
+                        label = "All monitors (combined)"
+                    else:
+                        label = monitor_names.get(i, f"Monitor {i}")
+                    # Show position to help identify physical monitors
+                    pos = f"({mon['left']}, {mon['top']})"
+                    print(f"  [{i}] {label}: {mon['width']}x{mon['height']} at {pos}")
+                print("\nUse --monitor <index> to capture a specific monitor.")
+                sys.exit(0)
+            
+            # Determine which monitor to capture
+            monitor = None
+            selected_monitor_index = None
+            if args.monitor is not None:
+                # Use specific monitor from command line
+                if args.monitor >= len(sct.monitors):
+                    print(f"Error: Monitor {args.monitor} not found. Use --list-monitors to see available monitors.")
+                    sys.exit(1)
+                monitor = sct.monitors[args.monitor]
+                selected_monitor_index = args.monitor
+                monitor_label = monitor_names.get(args.monitor, f"Monitor {args.monitor}")
+                print(f"Capturing {monitor_label}: {monitor['width']}x{monitor['height']} at ({monitor['left']}, {monitor['top']})")
+            else:
+                # Interactive selection if multiple monitors
+                available_monitors = []
+                for i, mon in enumerate(sct.monitors):
+                    if i > 0:  # Skip combined view
+                        available_monitors.append((i, mon, monitor_names.get(i, f"Monitor {i}")))
+                
+                if len(available_monitors) > 1:
+                    # Multiple monitors - ask user to choose
+                    print("\n=== Select Monitor ===")
+                    print("Note: Monitor numbers may not match Windows display settings.")
+                    print("Use the position (left, top) to identify which physical monitor is which.\n")
+                    
+                    for idx, mon, name in available_monitors:
+                        pos = f"({mon['left']}, {mon['top']})"
+                        # Determine if this is left or right monitor based on position
+                        side = "Left" if mon['left'] == 0 else "Right" if mon['left'] > 0 else "Unknown"
+                        print(f"  [{idx}] {side} monitor: {mon['width']}x{mon['height']} at {pos}")
+                    
+                    try:
+                        choice = input(f"\nEnter monitor number (1-{len(available_monitors)}) or 'c' for configured region: ").strip()
+                        if choice.lower() == 'c':
+                            # Use configured region
+                            screen = config.get("screen", {})
+                            monitor = {
+                                "left": screen.get("x", 0),
+                                "top": screen.get("y", 0),
+                                "width": screen.get("width", 1920),
+                                "height": screen.get("height", 1080),
+                            }
+                            print(f"Capturing configured region: {monitor['width']}x{monitor['height']} at ({monitor['left']}, {monitor['top']})")
+                        else:
+                            idx = int(choice)
+                            if idx not in [m[0] for m in available_monitors]:
+                                print(f"Error: Invalid monitor number")
+                                sys.exit(1)
+                            monitor = sct.monitors[idx]
+                            selected_monitor_index = idx
+                            monitor_label = monitor_names.get(idx, f"Monitor {idx}")
+                            pos = f"({monitor['left']}, {monitor['top']})"
+                            print(f"Capturing {monitor_label}: {monitor['width']}x{monitor['height']} at {pos}")
+                    except (ValueError, EOFError):
+                        print("Invalid input, using configured region")
+                        screen = config.get("screen", {})
+                        monitor = {
+                            "left": screen.get("x", 0),
+                            "top": screen.get("y", 0),
+                            "width": screen.get("width", 1920),
+                            "height": screen.get("height", 1080),
+                        }
+                elif len(available_monitors) == 1:
+                    # Only one monitor, use it
+                    idx, mon, name = available_monitors[0]
+                    monitor = mon
+                    selected_monitor_index = idx
+                    print(f"Capturing {name}: {monitor['width']}x{monitor['height']} at ({monitor['left']}, {monitor['top']})")
+                else:
+                    # No monitors found, fall back to config
+                    screen = config.get("screen", {})
+                    monitor = {
+                        "left": screen.get("x", 0),
+                        "top": screen.get("y", 0),
+                        "width": screen.get("width", 1920),
+                        "height": screen.get("height", 1080),
+                    }
+                    print(f"Capturing configured region: {monitor['width']}x{monitor['height']} at ({monitor['left']}, {monitor['top']})")
+            
             img = sct.grab(monitor)
             
             screenshot_path = "calibration_screenshot.png"
@@ -280,8 +423,17 @@ def main():
             import numpy as np
             frame = np.array(img)
             frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            
+            # Save the full screenshot for AI analysis
             cv2.imwrite(screenshot_path, frame)
             print(f"Saved screenshot to {screenshot_path}")
+            
+            # Also save a debug version showing the capture region
+            debug_frame = frame.copy()
+            cv2.rectangle(debug_frame, (0, 0), (frame.shape[1]-1, frame.shape[0]-1), (0, 255, 0), 3)
+            debug_path = "calibration_debug.png"
+            cv2.imwrite(debug_path, debug_frame)
+            print(f"Saved debug screenshot to {debug_path}")
         except Exception as e:
             print(f"Failed to capture screen: {e}")
             print("Provide a screenshot with --screenshot <path>")
@@ -340,7 +492,7 @@ def main():
         print("\n(Dry run - not saving)")
     else:
         print("\n=== Saving to config ===")
-        save_calibration(layout, args.config)
+        save_calibration(layout, args.config, monitor_index=selected_monitor_index)
         print("Done. Run 'python monitor.py' to use the new layout.")
 
 

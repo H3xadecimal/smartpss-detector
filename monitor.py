@@ -47,37 +47,90 @@ def load_config(path="config.json"):
 
 
 class ScreenRegion:
-    """Captures a specific screen region."""
+    """Captures a specific screen region or monitor."""
     
-    def __init__(self, x, y, width, height):
+    def __init__(self, monitor_index=None, x=0, y=0, width=1920, height=1080):
+        """
+        Initialize screen capture.
+        
+        Args:
+            monitor_index: If set, capture this monitor by index (1=primary, 2=secondary, etc).
+                          Overrides x/y/width/height.
+            x, y, width, height: Manual capture region (used if monitor_index is None).
+        """
+        self.monitor_index = monitor_index
         self.x = x
         self.y = y
         self.width = width
         self.height = height
         self._sct = None
+        self._monitor = None
     
-    def capture(self):
-        """Capture the configured screen region."""
+    def _get_monitor(self):
+        """Get the monitor region to capture."""
+        if self._monitor is not None:
+            return self._monitor
+        
         if self._sct is None:
             import mss
             self._sct = mss.MSS()
         
-        monitor = {
-            "left": self.x,
-            "top": self.y,
-            "width": self.width,
-            "height": self.height,
-        }
+        if self.monitor_index is not None:
+            # Use specific monitor by index
+            if self.monitor_index >= len(self._sct.monitors):
+                log.warning(f"Monitor {self.monitor_index} not found, falling back to primary")
+                self._monitor = self._sct.monitors[1]
+            else:
+                self._monitor = self._sct.monitors[self.monitor_index]
+            
+            log.info(f"Capturing monitor {self.monitor_index}: "
+                     f"{self._monitor['width']}x{self._monitor['height']} "
+                     f"at ({self._monitor['left']}, {self._monitor['top']})")
+        else:
+            # Use manual region
+            self._monitor = {
+                "left": self.x,
+                "top": self.y,
+                "width": self.width,
+                "height": self.height,
+            }
+            log.info(f"Capturing region: {self.width}x{self.height} at ({self.x}, {self.y})")
         
+        return self._monitor
+    
+    def capture(self):
+        """Capture the configured screen region or monitor."""
+        monitor = self._get_monitor()
         img = self._sct.grab(monitor)
         frame = np.array(img)
         return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    
+    @property
+    def bounds(self):
+        """Get the capture bounds (left, top, width, height)."""
+        monitor = self._get_monitor()
+        return {
+            "left": monitor["left"],
+            "top": monitor["top"],
+            "width": monitor["width"],
+            "height": monitor["height"],
+        }
 
 
 class GridSplitter:
-    """Splits a frame into a grid of tiles."""
+    """Splits a frame into a grid of tiles using explicit coordinates from config."""
     
-    def __init__(self, rows=2, cols=2, start_x=0, start_y=0, end_x=None, end_y=None):
+    def __init__(self, tiles=None, rows=2, cols=2, start_x=0, start_y=0, end_x=None, end_y=None):
+        """
+        Initialize grid splitter.
+        
+        Args:
+            tiles: List of tile dicts with 'x', 'y', 'w', 'h' keys (from calibration).
+                   If provided, uses these exact coordinates.
+            rows, cols: Grid dimensions (used if tiles is None).
+            start_x, start_y, end_x, end_y: Grid boundaries (used if tiles is None).
+        """
+        self.tiles = tiles
         self.rows = rows
         self.cols = cols
         self.start_x = start_x
@@ -86,7 +139,40 @@ class GridSplitter:
         self.end_y = end_y
     
     def split(self, frame):
-        """Split frame into grid tiles."""
+        """Split frame into tiles using either explicit coordinates or calculated grid."""
+        if self.tiles:
+            # Use explicit tile coordinates from calibration
+            tiles = []
+            height, width = frame.shape[:2]
+            
+            for i, tile_config in enumerate(self.tiles):
+                x1 = tile_config["x"]
+                y1 = tile_config["y"]
+                x2 = x1 + tile_config["w"]
+                y2 = y1 + tile_config["h"]
+                
+                # Validate coordinates
+                if x1 < 0 or y1 < 0 or x2 > width or y2 > height:
+                    log.warning(f"Tile {i} ({tile_config.get('name', 'unknown')}) has invalid coordinates: "
+                               f"({x1}, {y1}) to ({x2}, {y2}), frame is {width}x{height}. "
+                               f"Coordinates should be relative to the captured monitor, not absolute screen coordinates.")
+                    # Clamp to valid range
+                    x1 = max(0, min(x1, width))
+                    y1 = max(0, min(y1, height))
+                    x2 = max(0, min(x2, width))
+                    y2 = max(0, min(y2, height))
+                
+                # Ensure we have a valid tile (width and height > 0)
+                if x2 <= x1 or y2 <= y1:
+                    log.warning(f"Tile {i} ({tile_config.get('name', 'unknown')}) has zero or negative dimensions after clamping. Skipping.")
+                    continue
+                
+                tile = frame[y1:y2, x1:x2]
+                tiles.append(tile)
+            
+            return tiles
+        
+        # Fall back to calculated grid
         height, width = frame.shape[:2]
         
         end_x = self.end_x or width
@@ -145,7 +231,15 @@ class MotionGate:
         if tile_index >= len(self.subscribers):
             return True  # fallback: always analyze if no subscriber
         
-        fgmask = self.subscribers[tile_index].apply(tile)
+        # Ensure tile is a proper copy and not a view (OpenCV 5.0.0 compatibility)
+        tile = tile.copy()
+        
+        try:
+            fgmask = self.subscribers[tile_index].apply(tile)
+        except cv2.error as e:
+            # If MOG2 fails, skip motion detection for this tile
+            log.warning(f"Motion detection failed for tile {tile_index}: {e}")
+            return True  # fallback: analyze if motion detection fails
         
         # Clean up shadows (shadow pixels are 127 in MOG2)
         fgmask = cv2.threshold(fgmask, 200, 255, cv2.THRESH_BINARY)[1]
@@ -244,16 +338,19 @@ def main():
     
     # Configuration from config file with fallbacks
     screen_config = config.get("screen", {})
-    SCREEN_X = screen_config.get("x", 1920)
+    
+    # Monitor index takes precedence over manual x/y/width/height
+    MONITOR_INDEX = screen_config.get("monitor_index", None)
+    SCREEN_X = screen_config.get("x", 0)
     SCREEN_Y = screen_config.get("y", 0)
     SCREEN_W = screen_config.get("width", 1920)
-    SCREEN_H = screen_config.get("height", 1032)
+    SCREEN_H = screen_config.get("height", 1080)
     
     grid_config = config.get("grid", {})
-    GRID_START_X = grid_config.get("start_x", 237)
-    GRID_START_Y = grid_config.get("start_y", 52)
-    GRID_END_X = grid_config.get("end_x", 1920)
-    GRID_END_Y = grid_config.get("end_y", 990)
+    GRID_START_X = grid_config.get("start_x", 0)
+    GRID_START_Y = grid_config.get("start_y", 0)
+    GRID_END_X = grid_config.get("end_x", None)
+    GRID_END_Y = grid_config.get("end_y", None)
     
     CAMERA_NAMES = config.get("camera_names", ["Camera 1", "Camera 2", "Camera 3", "Camera 4"])
     TARGET_FPS = config.get("target_fps", 10)
@@ -273,7 +370,10 @@ def main():
     retention_days = cleanup_config.get("retention_days", 7)
     cleanup_interval = cleanup_config.get("interval_hours", 24)
     
-    log.info(f"Screen region: ({SCREEN_X}, {SCREEN_Y}) {SCREEN_W}x{SCREEN_H}")
+    if MONITOR_INDEX is not None:
+        log.info(f"Monitor: {MONITOR_INDEX} (auto-detected from config)")
+    else:
+        log.info(f"Screen region: ({SCREEN_X}, {SCREEN_Y}) {SCREEN_W}x{SCREEN_H}")
     log.info(f"Grid: 2x2 starting at ({GRID_START_X}, {GRID_START_Y})")
     log.info(f"Target FPS: {TARGET_FPS}, Cooldown: {COOLDOWN}s")
     log.info(f"Motion gate: {'enabled' if motion_enabled else 'disabled'}")
@@ -281,9 +381,23 @@ def main():
     log.info("=" * 60)
     
     # Initialize components
-    screen = ScreenRegion(SCREEN_X, SCREEN_Y, SCREEN_W, SCREEN_H)
+    screen = ScreenRegion(
+        monitor_index=MONITOR_INDEX,
+        x=SCREEN_X, y=SCREEN_Y,
+        width=SCREEN_W, height=SCREEN_H
+    )
+    
+    # Use explicit tile coordinates from calibration if available
+    grid_tiles = grid_config.get("tiles", None)
+    if grid_tiles:
+        log.info("Using explicit tile coordinates from calibration:")
+        for i, tile in enumerate(grid_tiles):
+            log.info(f"  Tile {i}: {tile['name']} at ({tile['x']}, {tile['y']}) {tile['w']}x{tile['h']}")
+    
     splitter = GridSplitter(
-        rows=2, cols=2,
+        tiles=grid_tiles,
+        rows=grid_config.get("rows", 2),
+        cols=grid_config.get("cols", 2),
         start_x=GRID_START_X, start_y=GRID_START_Y,
         end_x=GRID_END_X, end_y=GRID_END_Y
     )
@@ -327,10 +441,12 @@ def main():
                 
                 if detections:
                     camera_name = CAMERA_NAMES[idx] if idx < len(CAMERA_NAMES) else f"Tile {idx}"
+                    log.debug(f"[DEBUG] Tile {idx} ({camera_name}) has {len(detections)} detection(s)")
                     
                     for det in detections:
                         label = det["label"]
                         conf = det["confidence"]
+                        log.debug(f"[DEBUG]   - {label} ({conf:.2f}) at {det['bbox']}")
                         
                         # Log all detections
                         notifier.log_detection(camera_name, label, conf)

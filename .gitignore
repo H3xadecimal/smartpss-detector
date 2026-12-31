@@ -43,3 +43,8 @@ screenshots/
 calibration/
 detector.log
 monitor.log
+
+# Debug/test files
+grid_verification.png
+tile_*.png
+calibration_debug.png
