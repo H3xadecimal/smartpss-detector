@@ -6,10 +6,8 @@ A person/vehicle/animal detector for CCTV/NVR feeds using YOLOv8 and screen capt
 
 - **Screen capture based**: Works with any video management system by capturing the screen
 - **Multi-monitor support**: Select which monitor to capture
-- **AI-powered calibration**: Auto-detect grid layout using vision-language models
 - **Manual calibration**: Precise control over tile coordinates
 - **Motion gating**: Reduce CPU usage by only running YOLO on tiles with motion
-- **AI descriptions**: Optional vision model to describe detections
 - **Multiple notification methods**: Discord webhook, Discord bot, Telegram, ntfy.sh, console
 - **Screenshot cleanup**: Automatic deletion of old screenshots
 
@@ -43,9 +41,7 @@ Edit `config.json` with your settings:
 
 ### 2. Calibrate
 
-Choose one calibration method:
-
-**Option A: Manual Calibration (Recommended)**
+Run the manual calibration tool:
 
 ```bash
 python manual_calibrate.py
@@ -58,23 +54,21 @@ This interactive tool:
 - Automatically converts to relative coordinates
 - Validates tile boundaries
 
-**Option B: AI Calibration**
+**Important:** ShareX gives absolute screen coordinates, but the code needs coordinates relative to the captured monitor. The tool handles this conversion automatically:
 
-```bash
-python calibrate.py
-```
+1. **Select which monitor SmartPSS is on** - The tool will show you all available monitors
+2. **Enter absolute coordinates from ShareX** - Just use the X/Y values ShareX reports
+3. **Automatic conversion** - The tool converts absolute coordinates to relative-to-monitor coordinates
 
-This sends a screenshot to a vision-language model to auto-detect the grid layout. Requires:
-- AI endpoint configured in `config.json`
-- Vision model that supports image input
+The tool will prompt you for:
+- Camera name for each tile
+- X/Y coordinates (from ShareX, absolute screen position)
+- Width and height in pixels
 
-**Option C: AI Calibration with Screenshot**
-
-```bash
-python calibrate.py --screenshot path/to/screenshot.png
-```
-
-Use a pre-captured screenshot instead of capturing the screen.
+It will also:
+- Validate that tiles are within the monitor bounds
+- Show both absolute and relative coordinates for verification
+- Warn you if a tile extends beyond the monitor
 
 ### 3. Verify
 
@@ -182,25 +176,6 @@ Reduce CPU usage by only running YOLO on tiles with motion:
 }
 ```
 
-### AI Descriptions
-
-Optional: Use a vision model to describe detections:
-
-```json
-{
-  "ai_enabled": true,
-  "ai_endpoint": "http://localhost:1234/v1/chat/completions",
-  "ai_model": "qwen4-35b-a3b",
-  "ai_max_tokens": 150,
-  "ai_timeout": 30,
-  "ai_api_key": "",
-  "ai_queue_max": 10,
-  "_ai_warning": "WARNING: Do not connect this to public AI providers (OpenAI, Anthropic, Google, etc). Your camera screenshots contain private footage. Only use local or self-hosted vision models (ollama, vllm, llama.cpp, LM Studio). Public providers will log and potentially train on your images."
-}
-```
-
-**Security Warning:** Never connect to public AI providers. Camera screenshots contain private footage. Only use local or self-hosted vision models.
-
 ### Notifications
 
 **Discord Webhook:**
@@ -298,7 +273,6 @@ If the monitor is running slowly:
 1. Enable motion gating to reduce CPU usage
 2. Lower the `target_fps` in config
 3. Use a smaller YOLO model (yolov8n.pt instead of yolov8s.pt)
-4. Disable AI descriptions if not needed
 
 ## Development
 
@@ -309,8 +283,6 @@ smartpss-detector/
 ├── monitor.py           # Main monitoring loop
 ├── analyze_frames.py    # YOLOv8 detection logic
 ├── notifier.py          # Notification handlers
-├── ai_describer.py      # AI description queue
-├── calibrate.py         # AI-powered calibration
 ├── manual_calibrate.py  # Manual calibration tool
 ├── test_grid.py         # Grid verification tool
 ├── config.json          # Configuration (not in git)

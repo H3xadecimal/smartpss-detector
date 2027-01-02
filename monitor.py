@@ -19,7 +19,6 @@ import numpy as np
 
 from analyze_frames import FrameAnalyzer
 from notifier import Notifier
-from ai_describer import AIDescriber
 
 logging.basicConfig(
     level=logging.INFO,
@@ -120,79 +119,29 @@ class ScreenRegion:
 class GridSplitter:
     """Splits a frame into a grid of tiles using explicit coordinates from config."""
     
-    def __init__(self, tiles=None, rows=2, cols=2, start_x=0, start_y=0, end_x=None, end_y=None):
+    def __init__(self, tile_configs):
         """
         Initialize grid splitter.
         
         Args:
-            tiles: List of tile dicts with 'x', 'y', 'w', 'h' keys (from calibration).
-                   If provided, uses these exact coordinates.
-            rows, cols: Grid dimensions (used if tiles is None).
-            start_x, start_y, end_x, end_y: Grid boundaries (used if tiles is None).
+            tile_configs: List of dicts with 'x', 'y', 'w', 'h' keys for each tile
         """
-        self.tiles = tiles
-        self.rows = rows
-        self.cols = cols
-        self.start_x = start_x
-        self.start_y = start_y
-        self.end_x = end_x
-        self.end_y = end_y
+        self.tile_configs = tile_configs
     
     def split(self, frame):
-        """Split frame into tiles using either explicit coordinates or calculated grid."""
-        if self.tiles:
-            # Use explicit tile coordinates from calibration
-            tiles = []
-            height, width = frame.shape[:2]
-            
-            for i, tile_config in enumerate(self.tiles):
-                x1 = tile_config["x"]
-                y1 = tile_config["y"]
-                x2 = x1 + tile_config["w"]
-                y2 = y1 + tile_config["h"]
-                
-                # Validate coordinates
-                if x1 < 0 or y1 < 0 or x2 > width or y2 > height:
-                    log.warning(f"Tile {i} ({tile_config.get('name', 'unknown')}) has invalid coordinates: "
-                               f"({x1}, {y1}) to ({x2}, {y2}), frame is {width}x{height}. "
-                               f"Coordinates should be relative to the captured monitor, not absolute screen coordinates.")
-                    # Clamp to valid range
-                    x1 = max(0, min(x1, width))
-                    y1 = max(0, min(y1, height))
-                    x2 = max(0, min(x2, width))
-                    y2 = max(0, min(y2, height))
-                
-                # Ensure we have a valid tile (width and height > 0)
-                if x2 <= x1 or y2 <= y1:
-                    log.warning(f"Tile {i} ({tile_config.get('name', 'unknown')}) has zero or negative dimensions after clamping. Skipping.")
-                    continue
-                
-                tile = frame[y1:y2, x1:x2]
-                tiles.append(tile)
-            
-            return tiles
-        
-        # Fall back to calculated grid
+        """Split frame into tiles using explicit coordinates from config."""
+        tiles = []
         height, width = frame.shape[:2]
         
-        end_x = self.end_x or width
-        end_y = self.end_y or height
-        
-        grid_w = end_x - self.start_x
-        grid_h = end_y - self.start_y
-        tile_w = grid_w // self.cols
-        tile_h = grid_h // self.rows
-        
-        tiles = []
-        for row in range(self.rows):
-            for col in range(self.cols):
-                x1 = self.start_x + col * tile_w
-                y1 = self.start_y + row * tile_h
-                x2 = x1 + tile_w
-                y2 = y1 + tile_h
-                
-                tile = frame[y1:y2, x1:x2]
-                tiles.append(tile)
+        for i, tile_config in enumerate(self.tile_configs):
+            x = tile_config.get("x", 0)
+            y = tile_config.get("y", 0)
+            w = tile_config.get("w", 0)
+            h = tile_config.get("h", 0)
+            
+            # Extract the tile region
+            tile = frame[y:y+h, x:x+w]
+            tiles.append(tile)
         
         return tiles
 
@@ -374,7 +323,6 @@ def main():
         log.info(f"Monitor: {MONITOR_INDEX} (auto-detected from config)")
     else:
         log.info(f"Screen region: ({SCREEN_X}, {SCREEN_Y}) {SCREEN_W}x{SCREEN_H}")
-    log.info(f"Grid: 2x2 starting at ({GRID_START_X}, {GRID_START_Y})")
     log.info(f"Target FPS: {TARGET_FPS}, Cooldown: {COOLDOWN}s")
     log.info(f"Motion gate: {'enabled' if motion_enabled else 'disabled'}")
     log.info(f"Screenshot cleanup: {'enabled' if cleanup_enabled else 'disabled'} ({retention_days}d retention)")
@@ -387,23 +335,17 @@ def main():
         width=SCREEN_W, height=SCREEN_H
     )
     
-    # Use explicit tile coordinates from calibration if available
-    grid_tiles = grid_config.get("tiles", None)
-    if grid_tiles:
-        log.info("Using explicit tile coordinates from calibration:")
-        for i, tile in enumerate(grid_tiles):
-            log.info(f"  Tile {i}: {tile['name']} at ({tile['x']}, {tile['y']}) {tile['w']}x{tile['h']}")
+    # Use explicit tile coordinates from calibration
+    grid_config = config.get("grid", {})
+    tile_configs = grid_config.get("tiles", [])
+    if not tile_configs:
+        log.error("No tile configurations found in config. Run calibration first.")
+        return
     
-    splitter = GridSplitter(
-        tiles=grid_tiles,
-        rows=grid_config.get("rows", 2),
-        cols=grid_config.get("cols", 2),
-        start_x=GRID_START_X, start_y=GRID_START_Y,
-        end_x=GRID_END_X, end_y=GRID_END_Y
-    )
+    splitter = GridSplitter(tile_configs)
+    log.info(f"Grid splitter initialized with {len(tile_configs)} tiles")
     analyzer = FrameAnalyzer(model_name=MODEL, confidence=CONFIDENCE)
     notifier = Notifier()
-    ai_describer = AIDescriber(config)
     alerts = AlertManager(cooldown_seconds=COOLDOWN)
     
     # Motion gate
@@ -441,12 +383,12 @@ def main():
                 
                 if detections:
                     camera_name = CAMERA_NAMES[idx] if idx < len(CAMERA_NAMES) else f"Tile {idx}"
-                    log.debug(f"[DEBUG] Tile {idx} ({camera_name}) has {len(detections)} detection(s)")
+                    log.info(f"[{camera_name}] {len(detections)} detection(s)")
                     
                     for det in detections:
                         label = det["label"]
                         conf = det["confidence"]
-                        log.debug(f"[DEBUG]   - {label} ({conf:.2f}) at {det['bbox']}")
+                        log.info(f"  - {label} ({conf:.2f}) at {det['bbox']}")
                         
                         # Log all detections
                         notifier.log_detection(camera_name, label, conf)
@@ -455,36 +397,12 @@ def main():
                         if label == "person":
                             alert_key = f"{camera_name}:person"
                             if alerts.should_alert(alert_key):
+                                # Save full tile with annotation
                                 screenshot_path = save_screenshot(tile, [det])
                                 log.info(f"[{camera_name}] PERSON DETECTED - {screenshot_path}")
                                 
-                                # Get AI description if enabled (async, won't block)
-                                ai_description = [""]  # mutable container for callback
-                                
-                                def on_ai_result(desc, container=ai_description):
-                                    container[0] = desc
-                                
-                                if ai_describer.enabled:
-                                    ai_describer.describe(str(screenshot_path), on_ai_result)
-                                    # Wait briefly for AI response (max 5s), then send without
-                                    import threading
-                                    done = threading.Event()
-                                    def wait_and_signal():
-                                        import time as t
-                                        t.sleep(5)
-                                        done.set()
-                                    threading.Thread(target=wait_and_signal, daemon=True).start()
-                                    
-                                    # Give AI a moment to respond
-                                    for _ in range(50):  # 50 * 0.1s = 5s max
-                                        if ai_description[0]:
-                                            break
-                                        time.sleep(0.1)
-                                
                                 # Build message
                                 message = f"Confidence: {conf:.2f}"
-                                if ai_description[0]:
-                                    message += f"\n\n{ai_description[0]}"
                                 
                                 notifier.send(
                                     f"Person detected: {camera_name}",
@@ -506,8 +424,6 @@ def main():
         log.info("Stopped by user")
     except Exception as e:
         log.error(f"Error: {e}", exc_info=True)
-    finally:
-        ai_describer.shutdown()
 
 
 if __name__ == "__main__":
